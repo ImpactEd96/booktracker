@@ -2,6 +2,8 @@
 
 import { hashPassword } from "../_lib/crypto.js";
 import { createSession } from "../_lib/session.js";
+import { sendEmail } from "../_lib/email.js";
+import { welcomeEmail } from "../_lib/emails.js";
 import { json, err, setCookieHeader, randomId, validateEmail, checkFields, clientIp } from "../_lib/helpers.js";
 import { signupBlocked, recordSignupAttempt } from "../_lib/ratelimit.js";
 
@@ -56,6 +58,11 @@ export async function onRequestPost(context) {
   ).bind(id, email.toLowerCase(), name.trim(), hash, salt).run();
 
   const token = await createSession(env.DB, id, env.JWT_SECRET);
+
+  context.waitUntil(sendEmail(env, {
+    to: email.toLowerCase(),
+    ...welcomeEmail({ name: name.trim(), appUrl: new URL(request.url).origin }),
+  }));
 
   return json({ ok: true }, 201, { "Set-Cookie": setCookieHeader(token) });
 }

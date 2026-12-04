@@ -5,7 +5,7 @@
 
 import { json, err, checkFields } from "../../../_lib/helpers.js";
 import { ensureLoansInColumns } from "../../../_lib/schema.js";
-import { linkedCopyStatement } from "../../../_lib/linking.js";
+import { linkedCopyStatement, emailBorrower } from "../../../_lib/linking.js";
 
 async function getLoan(env, loanId, userId) {
   return env.DB.prepare(
@@ -39,10 +39,14 @@ export async function onRequestPut(context) {
 
   const statements = [
     env.DB.prepare(
-      "UPDATE loans_out SET borrower_name = ?, borrower_email = ?, due_at = ? WHERE id = ?"
-    ).bind(borrower_name.trim(), borrower_email || null, due_at || null, params.id),
+      // A new due date gets overdue reminders of its own (see worker/)
+      `UPDATE loans_out SET borrower_name = ?, borrower_email = ?,
+         reminded_at = CASE WHEN due_at IS ? THEN reminded_at ELSE NULL END, due_at = ?
+       WHERE id = ?`
+    ).bind(borrower_name.trim(), borrower_email || null, due_at || null, due_at || null, params.id),
   ];
 
+  let copy = null;
   const sameBorrower =
     (existing.borrower_email || "").toLowerCase() === (borrower_email || "").toLowerCase();
   if (sameBorrower) {
@@ -54,14 +58,15 @@ export async function onRequestPut(context) {
     // still out (a returned loan isn't worth adding to someone's list)
     statements.push(env.DB.prepare("DELETE FROM loans_in WHERE loan_out_id = ?").bind(params.id));
     if (!existing.returned_at) {
-      const copy = await linkedCopyStatement(env.DB, {
+      copy = await linkedCopyStatement(env.DB, {
         loanOutId: params.id, book: existing, lender: data.user,
         borrowerEmail: borrower_email, dueAt: due_at, loanedAt: existing.loaned_at,
       });
-      if (copy) statements.push(copy);
+      if (copy) statements.push(copy.statement);
     }
   }
   await env.DB.batch(statements);
+  if (copy) context.waitUntil(emailBorrower(context, copy, { book: existing, lender: data.user, dueAt: due_at }));
 
   const loan = await env.DB.prepare(
     "SELECT lo.*, b.title, b.author FROM loans_out lo JOIN books b ON b.id = lo.book_id WHERE lo.id = ?"

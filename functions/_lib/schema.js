@@ -12,13 +12,22 @@ const LOANS_IN_COLUMNS = {
   pending: "INTEGER NOT NULL DEFAULT 0",
 };
 
+const LOANS_OUT_COLUMNS = {
+  // Local date of the last overdue reminder (see worker/). Cleared when the
+  // due date changes, so a new due date gets reminders of its own.
+  reminded_at: "TEXT",
+};
+
 let loansInReady = null;
 let authAttemptsReady = null;
 let sessionsReady = null;
+let passwordResetsReady = null;
 
+// Brings both loan tables up to date (the name is older than loans_out's columns)
 export function ensureLoansInColumns(db) {
   if (!loansInReady) {
     loansInReady = (async () => {
+      await addMissingColumns(db, "loans_out", LOANS_OUT_COLUMNS);
       const added = await addMissingColumns(db, "loans_in", LOANS_IN_COLUMNS);
       if (added.includes("loan_out_id")) await linkExistingLoans(db);
       // Lenders each borrower has accepted a loan from (see linking.js)
@@ -65,6 +74,20 @@ export function ensureSessionsTable(db) {
     });
   }
   return sessionsReady;
+}
+
+// One-time "forgot password" links. Only a hash of each token is stored.
+export function ensurePasswordResetsTable(db) {
+  if (!passwordResetsReady) {
+    passwordResetsReady = db.prepare(`CREATE TABLE IF NOT EXISTS password_resets (
+      token_hash TEXT PRIMARY KEY,
+      user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL)`).run().catch((e) => {
+      passwordResetsReady = null;
+      throw e;
+    });
+  }
+  return passwordResetsReady;
 }
 
 // Adds any missing columns and returns the names of the ones it added

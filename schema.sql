@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS loans_out (
   borrower_email TEXT,
   loaned_at    TEXT DEFAULT (datetime('now')),
   due_at       TEXT,
-  returned_at  TEXT
+  returned_at  TEXT,
+  reminded_at  TEXT   -- local date of the last overdue reminder email
 );
 
 CREATE TABLE IF NOT EXISTS loans_in (
@@ -54,6 +55,13 @@ CREATE TABLE IF NOT EXISTS trusted_lenders (
   borrower_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   lender_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   PRIMARY KEY (borrower_id, lender_id)
+);
+
+-- One-time "forgot password" links (only a hash of each token is kept)
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash   TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at   INTEGER NOT NULL -- unix seconds
 );
 
 -- Signed-in sessions; signing out deletes the row

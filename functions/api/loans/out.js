@@ -2,7 +2,7 @@
 
 import { json, err, randomId, checkFields } from "../../_lib/helpers.js";
 import { ensureLoansInColumns } from "../../_lib/schema.js";
-import { linkedCopyStatement } from "../../_lib/linking.js";
+import { linkedCopyStatement, emailBorrower } from "../../_lib/linking.js";
 
 export async function onRequestGet(context) {
   const { env, data } = context;
@@ -64,8 +64,9 @@ export async function onRequestPost(context) {
   const copy = await linkedCopyStatement(env.DB, {
     loanOutId: id, book, lender: data.user, borrowerEmail: borrower_email, dueAt: due_at,
   });
-  if (copy) statements.push(copy);
+  if (copy) statements.push(copy.statement);
   await env.DB.batch(statements);
+  if (copy) context.waitUntil(emailBorrower(context, copy, { book, lender: data.user, dueAt: due_at }));
 
   const loan = await env.DB.prepare(
     "SELECT lo.*, b.title, b.author FROM loans_out lo JOIN books b ON b.id = lo.book_id WHERE lo.id = ?"

@@ -1,0 +1,7 @@
+# Local secrets (JWT_SECRET, SMTP2GO_KEY) — never commit
+.dev.vars
+worker/.dev.vars
+# Wrangler local database and caches
+.wrangler/
+worker/.wrangler/
+node_modules/

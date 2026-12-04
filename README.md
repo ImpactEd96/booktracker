@@ -40,14 +40,18 @@ Live from the `main` branch on Cloudflare Pages: pushing to `main` updates the s
 | Database | Cloudflare D1 (`booktracker-db`) | SQLite. Bound to the app as `DB`. |
 | Sign-in | `functions/_lib/crypto.js`, `session.js` | Salted PBKDF2 password hashes. Sessions are stored in the database and last 7 days. Signing out ends the session on the server. |
 | Book details and covers | [Open Library](https://openlibrary.org) | Called from the browser when you look up an ISBN. |
+| Email | [SMTP2GO](https://www.smtp2go.com) HTTP API, `functions/_lib/email.js` | Wording of every email is in `functions/_lib/emails.js`. |
+| Overdue reminders | `worker/` (a separate Cloudflare Worker) | Pages can't run on a schedule, so this small Worker runs once a day and shares the database. See **Email and reminders**. |
 | Barcode reader | [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) 3.1.6 via jsDelivr | About 1 MB, downloaded the first time someone taps Scan, then cached. Pinned to an exact version with an integrity hash. |
 
 Settings the live site depends on, in the Cloudflare dashboard (not in this repo):
 - **Build:** no build command, build output `public`, root directory blank.
 - **D1 binding:** `DB` → `booktracker-db`.
 - **Secret:** `JWT_SECRET`, a long random string that signs session cookies. If it changes, everyone is signed out.
+- **Secret:** `SMTP2GO_KEY`, the SMTP2GO API key used to send email.
+- **Variable:** `MAIL_FROM`, the sender, e.g. `Shelf Life <alerts@yourdomain.com>`. Its domain must be verified in SMTP2GO.
 
-`wrangler.toml` is only used by Wrangler commands run on your own computer. The live site ignores it.
+`wrangler.toml` is only used by Wrangler commands run on your own computer. The live site ignores it. (`worker/wrangler.toml` is different: it *is* the reminders Worker's live settings.)
 
 ### Files
 
@@ -55,6 +59,8 @@ Settings the live site depends on, in the Cloudflare dashboard (not in this repo
 public/
   index.html        Landing page
   login.html        Sign in
+  forgot.html       Ask for a password reset link
+  reset.html        Choose a new password (opened from the reset email)
   signup.html       Create account
   app.html          The app itself: library, loans, and all the pop-up forms
   js/app.js         All the app's behaviour
@@ -66,15 +72,21 @@ functions/
     crypto.js       Password hashing and signed tokens
     session.js      Starting, checking and ending sessions
     linking.js      Copying a loan into the borrower's account (pending until accepted)
+    email.js        Sending email through SMTP2GO
+    emails.js       The wording of every email
     helpers.js      Response helpers, cookies, and the length limits for every field
     ratelimit.js    Limits on sign-in and sign-up attempts
     schema.js       Adds newer columns and tables to the database automatically
-  auth/             signup.js, login.js, logout.js
+  auth/             signup.js, login.js, logout.js, forgot.js, reset.js
   api/
     users/me.js
     books/index.js, books/[id].js
     loans/out.js, loans/out/[id].js, loans/out/[id]/return.js
     loans/in.js,  loans/in/[id].js,  loans/in/[id]/return.js, loans/in/[id]/accept.js
+
+worker/             The daily overdue-reminders Worker (deployed separately)
+  wrangler.toml     Its schedule, settings and database binding
+  src/index.js      Finds overdue loans and emails about them
 
 schema.sql          Full database layout, for creating a database from scratch
 ```
@@ -87,9 +99,10 @@ schema.sql          Full database layout, for creating a database from scratch
 |-------|-------|
 | `users` | Accounts: name, email (stored lowercase), password hash and salt |
 | `books` | Your library: title, author, ISBN, cover link, notes |
-| `loans_out` | Books you've lent: borrower, due date, returned date |
+| `loans_out` | Books you've lent: borrower, due date, returned date. `reminded_at` is the date of the last overdue email |
 | `loans_in` | Books you've borrowed. `loan_out_id` links a record to the lender's loan when it was created automatically. `pending` is 1 until the borrower accepts it |
 | `trusted_lenders` | Lenders each person has accepted a linked loan from, so later loans from them skip the accept step |
+| `password_resets` | "Forgot password" links. Only a hash of each link's token is stored; links last an hour and work once |
 | `sessions` | Signed-in sessions. The cookie names one; signing out deletes it. Expired rows are cleared at each sign-in |
 | `auth_attempts` | Recent failed sign-ins and sign-up attempts, for rate limiting. Entries older than a day are deleted |
 
@@ -118,16 +131,18 @@ What's in place:
 - **Length limits on every field:** titles and authors 300 characters, notes 5,000, names 100, emails 254, ISBNs 20. Due dates and cover links must be in the right format.
 
 Known gaps:
-- **Open signup (on purpose):** the site is public, so anyone can create an account. That makes password reset the most important missing piece (see Features to add).
-- **No password change or reset.** A reset needs the app to send email.
+- **Open signup (on purpose):** the site is public, so anyone can create an account.
+- **No change password while signed in.** "Forgot password?" works as a fallback.
+- **No email opt-out.** Every account gets loan and overdue emails.
+- **Email addresses aren't verified at sign-up.** Someone could sign up with an address that isn't theirs; that person would get a welcome email.
 - **No security headers**, such as a `public/_headers` file.
 
 ---
 
 ## Features to add
 
-- **Password reset (forgot password).** This is needed now the site is public: anyone who forgets their password has no way back in. It needs the app to send email. Add **change password** while signed in at the same time.
-- **Overdue reminders.** An email or phone notification when a loan runs past its due date. The "passive-aggressive reminder mode" idea from the landing page would live here.
+- **Change password** while signed in.
+- **Email settings:** let people turn loan and overdue emails off. The "passive-aggressive reminder mode" idea from the landing page would live here too.
 - **Filter, genre tags and ratings** for the library. The landing page's "Your Shelf" tile already advertises these, so build them or reword that tile.
 - **Install to the home screen (PWA).** Its own icon, full-screen, and faster to open.
 - **"Do I already own this?"** Scan a book in a shop and get a warning if it's already in the library.
@@ -146,6 +161,8 @@ Everything under `/api/` needs a signed-in session. Requests and responses are J
 | POST | `/auth/signup` | `{name, email, password}` | Create account and sign in |
 | POST | `/auth/login` | `{email, password}` | Sign in |
 | POST | `/auth/logout` | | Sign out |
+| POST | `/auth/forgot` | `{email}` | Email a reset link. Always answers ok, so it doesn't reveal which emails have accounts. 3 per email and 10 per network per hour |
+| POST | `/auth/reset` | `{token, password}` | Set a new password from a reset link, sign out everywhere else, and sign in |
 | GET | `/api/users/me` | | Current user |
 
 **Books**
@@ -179,6 +196,32 @@ Everything under `/api/` needs a signed-in session. Requests and responses are J
 
 ---
 
+## Email and reminders
+
+| Email | Sent to | When |
+|-------|---------|------|
+| Welcome | The new user | Sign-up |
+| "X lent you a book" | The borrower, if they have an account | A lender logs a loan with their email (or changes a loan to it). At most 10 per lender per day, so nobody can use it to spam |
+| Reset link, then "password changed" | The account holder | "Forgot password?" on the sign-in page |
+| Overdue (to lender) | The lender | Daily, from the day after the due date, then every 7 days until returned |
+| Overdue (to borrower) | The borrower, only if they have an account and accepted the loan | Same schedule. Borrower emails are typed by lenders, so emailing anyone else would let users make the app email strangers |
+
+Changing the due date starts the reminders over. If SMTP2GO is down, the reminder is tried again the next day.
+
+**The reminders Worker** lives in `worker/` and is deployed separately. **Pushing to `main` doesn't update it.** After changing `worker/` or the email files it uses (`functions/_lib/email.js`, `emails.js`, `schema.js`), deploy it again. One-time setup:
+
+```bash
+cd worker
+# 1. Edit wrangler.toml: set APP_URL to the live site and MAIL_FROM to your verified sender
+npx wrangler login                          # once per computer
+npx wrangler secret put SMTP2GO_KEY         # paste the SMTP2GO API key
+npx wrangler deploy
+```
+
+Logs from each run are in the Cloudflare dashboard under Workers → `booktracker-reminders`. The schedule (`crons` in `worker/wrangler.toml`) is 22:30 UTC, which is 9am in Adelaide during daylight saving and 8am otherwise.
+
+---
+
 ## Trying changes on your computer first
 
 Optional. You'll need Node.js. These commands run the whole app locally, with a separate local database that's empty to start with.
@@ -189,4 +232,11 @@ npx wrangler d1 execute booktracker-db --local --file=schema.sql   # once
 npx wrangler pages dev public --d1 DB=8d16d11e-5b0c-46f3-ac5e-c00f7c2335e1
 ```
 
-Then open http://localhost:8788 and create an account. `.dev.vars` and the `.wrangler/` folder are local only; don't commit them.
+Then open http://localhost:8788 and create an account. Without `SMTP2GO_KEY` and `MAIL_FROM` in `.dev.vars`, emails aren't sent; they're printed in the terminal instead, including reset links.
+
+To try the reminders Worker against the same local database, run this in a second terminal and open http://localhost:8787/__scheduled:
+
+```bash
+cd worker && npx wrangler dev --test-scheduled --persist-to ../.wrangler/state
+```
+ `.dev.vars` and the `.wrangler/` folder are local only; don't commit them.
