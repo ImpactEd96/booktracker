@@ -136,7 +136,7 @@ function updateStats() {
   document.getElementById('stat-loaned').textContent =
     state.loansOut.filter(l => !l.returned_at).length;
   document.getElementById('stat-borrowed').textContent =
-    state.loansIn.filter(l => !l.returned_at).length;
+    state.loansIn.filter(l => !l.returned_at && !l.pending).length;
 }
 
 document.querySelectorAll('.stats-bar .stat').forEach(el => {
@@ -611,8 +611,9 @@ async function loadLoansIn() {
 
 function renderLoansIn() {
   const container = document.getElementById('loans-in-list');
-  const active = state.loansIn.filter(l => !l.returned_at);
-  const returned = state.loansIn.filter(l => l.returned_at);
+  const pending = state.loansIn.filter(l => l.pending);
+  const active = state.loansIn.filter(l => !l.returned_at && !l.pending);
+  const returned = state.loansIn.filter(l => l.returned_at && !l.pending);
 
   if (!state.loansIn.length) {
     container.innerHTML = `<div class="empty">
@@ -641,7 +642,10 @@ function renderLoansIn() {
           </div>
         </div>
         <div class="loan-actions">
-          ${!loan.returned_at
+          ${loan.pending
+            ? `<button class="btn btn-primary btn-sm accept-loan-in" data-id="${loan.id}">Accept</button>
+               <button class="btn btn-secondary btn-sm decline-loan-in" data-id="${loan.id}">Decline</button>`
+            : !loan.returned_at
             ? `<button class="btn btn-secondary btn-sm mark-returned-in" data-id="${loan.id}">Mark returned</button>`
             : `<span class="badge badge-returned">Returned</span>`}
         </div>
@@ -649,6 +653,13 @@ function renderLoansIn() {
   }
 
   let html = '';
+  if (pending.length) {
+    html += `<div style="margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--border)">
+      <div style="font-size:12px;color:var(--text3);font-weight:500;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.05em">Waiting for you</div>
+      <div style="font-size:13px;color:var(--text3);margin-bottom:8px">These were logged by other people using your email. Accept the ones that are right.</div>
+      ${pending.map(loanRow).join('')}
+    </div>`;
+  }
   if (active.length) html += active.map(loanRow).join('');
   if (returned.length) {
     html += `<div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--border)">
@@ -663,6 +674,25 @@ function renderLoansIn() {
       btn.disabled = true;
       const res = await api(`/api/loans/in/${btn.dataset.id}/return`, { method: 'POST' });
       if (res?.ok) await loadLoansIn();
+    });
+  });
+
+  container.querySelectorAll('.accept-loan-in').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      const res = await api(`/api/loans/in/${btn.dataset.id}/accept`, { method: 'POST' });
+      if (res?.ok) await loadLoansIn();
+      else btn.disabled = false;
+    });
+  });
+
+  container.querySelectorAll('.decline-loan-in').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('Decline this loan? It will be removed from your Borrowed list.')) return;
+      btn.disabled = true;
+      const res = await api(`/api/loans/in/${btn.dataset.id}`, { method: 'DELETE' });
+      if (res?.ok) await loadLoansIn();
+      else btn.disabled = false;
     });
   });
 

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>Choose a new password — Shelf Life</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <div class="auth-page">
+    <div class="auth-card">
+      <div class="auth-logo">📚 Shelf Life</div>
+      <div class="auth-tagline">Choose a new password.</div>
+
+      <div id="alert" class="alert alert-error" style="display:none"></div>
+
+      <form id="reset-form" novalidate>
+        <div class="form-group">
+          <label class="form-label" for="password">New password</label>
+          <input class="form-input" type="password" id="password" maxlength="1024"
+                 autocomplete="new-password" placeholder="At least 8 characters" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="confirm">Confirm new password</label>
+          <input class="form-input" type="password" id="confirm" maxlength="1024"
+                 autocomplete="new-password" placeholder="••••••••" required>
+        </div>
+        <button class="btn btn-primary auth-submit" type="submit" id="submit-btn">
+          Save password
+        </button>
+      </form>
+
+      <div class="auth-divider">
+        <a href="/forgot.html">Ask for a new link</a>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const form = document.getElementById('reset-form');
+    const alertEl = document.getElementById('alert');
+    const btn = document.getElementById('submit-btn');
+
+    // The token is after # in the link, so it never reaches the server's logs
+    const token = new URLSearchParams(location.hash.slice(1)).get('token');
+    history.replaceState(null, '', location.pathname); // and drop it from the address bar
+
+    function showError(msg) {
+      alertEl.textContent = msg;
+      alertEl.style.display = 'flex';
+    }
+
+    if (!token) {
+      showError("This reset link isn't complete. Open the link from the email again, or ask for a new one.");
+      form.style.display = 'none';
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      alertEl.style.display = 'none';
+      const password = document.getElementById('password').value;
+      const confirm = document.getElementById('confirm').value;
+      if (password.length < 8) return showError('Password must be at least 8 characters');
+      if (password !== confirm) return showError('Passwords do not match');
+
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> Saving…';
+      try {
+        const res = await fetch('/auth/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token, password }),
+          credentials: 'same-origin',
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showError(data.error || 'Could not reset password');
+          btn.disabled = false;
+          btn.textContent = 'Save password';
+          return;
+        }
+        window.location.href = '/app.html';
+      } catch {
+        showError('Network error — please try again');
+        btn.disabled = false;
+        btn.textContent = 'Save password';
+      }
+    });
+  </script>
+</body>
+</html>

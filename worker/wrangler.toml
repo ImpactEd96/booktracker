@@ -1,0 +1,23 @@
+# The reminders Worker: sends overdue-loan emails once a day.
+# Pages Functions can't run on a schedule, so this small Worker does, sharing
+# the app's database. Deploy it from this folder with:  npx wrangler deploy
+# (pushing to main does NOT deploy it — only the Pages site updates that way)
+
+name = "booktracker-reminders"
+main = "src/index.js"
+compatibility_date = "2026-11-12"
+
+# 22:30 UTC = 9:00am in Adelaide during daylight saving, 8:00am otherwise
+[triggers]
+crons = ["30 22 * * *"]
+
+[vars]
+APP_URL = "https://YOUR-SITE.pages.dev"         # the live site, for links in emails (no trailing /)
+MAIL_FROM = "Shelf Life <alerts@YOUR-DOMAIN>"   # must be a sender verified in SMTP2GO
+TIMEZONE = "Australia/Adelaide"                 # decides which day a book becomes overdue
+# SMTP2GO_KEY is a secret:  npx wrangler secret put SMTP2GO_KEY
+
+[[d1_databases]]
+binding = "DB"
+database_name = "booktracker-db"
+database_id = "8d16d11e-5b0c-46f3-ac5e-c00f7c2335e1"

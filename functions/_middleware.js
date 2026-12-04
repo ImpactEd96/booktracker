@@ -1,7 +1,7 @@
 // functions/_middleware.js
 // Protects all /api/* routes — passes through /auth/* unauthenticated
 
-import { verifyJWT } from "./_lib/crypto.js";
+import { getSessionUser } from "./_lib/session.js";
 import { getCookieToken, err } from "./_lib/helpers.js";
 
 export async function onRequest(context) {
@@ -12,12 +12,9 @@ export async function onRequest(context) {
     return next();
   }
 
-  const token = getCookieToken(request);
-  if (!token) return err("Unauthorised", 401);
+  const user = await getSessionUser(env.DB, getCookieToken(request), env.JWT_SECRET);
+  if (!user) return err("Unauthorised", 401);
 
-  const payload = await verifyJWT(token, env.JWT_SECRET);
-  if (!payload) return err("Unauthorised", 401);
-
-  context.data.user = payload;
+  context.data.user = user;
   return next();
 }
