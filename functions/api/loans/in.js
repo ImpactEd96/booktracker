@@ -9,10 +9,10 @@ export async function onRequestGet(context) {
 
   const { results } = await env.DB.prepare(`
     SELECT id, title, author, isbn, cover_url, lender_name, lender_email,
-           borrowed_at, due_at, returned_at
+           borrowed_at, due_at, returned_at, pending
     FROM loans_in
     WHERE owner_id = ?
-    ORDER BY returned_at IS NULL DESC, borrowed_at DESC
+    ORDER BY pending DESC, returned_at IS NULL DESC, borrowed_at DESC
   `).bind(data.user.sub).all();
 
   return json({ loans: results });

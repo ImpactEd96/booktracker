@@ -3,16 +3,29 @@
 // runs at most once per Worker instance, and is safe if several instances
 // try at the same time.
 
-const LOANS_IN_COLUMNS = { isbn: "TEXT", cover_url: "TEXT", loan_out_id: "TEXT" };
+const LOANS_IN_COLUMNS = {
+  isbn: "TEXT",
+  cover_url: "TEXT",
+  loan_out_id: "TEXT",
+  // 1 while a linked loan waits for the borrower to accept it. Records that
+  // existed before this column count as accepted.
+  pending: "INTEGER NOT NULL DEFAULT 0",
+};
 
 let loansInReady = null;
 let authAttemptsReady = null;
+let sessionsReady = null;
 
 export function ensureLoansInColumns(db) {
   if (!loansInReady) {
     loansInReady = (async () => {
       const added = await addMissingColumns(db, "loans_in", LOANS_IN_COLUMNS);
       if (added.includes("loan_out_id")) await linkExistingLoans(db);
+      // Lenders each borrower has accepted a loan from (see linking.js)
+      await db.prepare(`CREATE TABLE IF NOT EXISTS trusted_lenders (
+        borrower_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        lender_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (borrower_id, lender_id))`).run();
     })().catch((e) => {
       loansInReady = null; // try again on the next request
       throw e;
@@ -34,6 +47,24 @@ export function ensureAuthAttemptsTable(db) {
     });
   }
   return authAttemptsReady;
+}
+
+// Signed-in sessions (see session.js)
+export function ensureSessionsTable(db) {
+  if (!sessionsReady) {
+    sessionsReady = db.batch([
+      db.prepare(`CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+        expires_at INTEGER NOT NULL)`),
+      db.prepare("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)"),
+    ]).catch((e) => {
+      sessionsReady = null;
+      throw e;
+    });
+  }
+  return sessionsReady;
 }
 
 // Adds any missing columns and returns the names of the ones it added

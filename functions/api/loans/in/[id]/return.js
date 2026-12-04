@@ -8,10 +8,11 @@ export async function onRequestPost(context) {
   await ensureLoansInColumns(env.DB);
 
   const loan = await env.DB.prepare(
-    "SELECT id, loan_out_id FROM loans_in WHERE id = ? AND owner_id = ?"
+    "SELECT id, loan_out_id, pending FROM loans_in WHERE id = ? AND owner_id = ?"
   ).bind(params.id, data.user.sub).first();
 
   if (!loan) return err("Loan not found", 404);
+  if (loan.pending) return err("Accept this loan before marking it returned");
 
   const updates = [
     env.DB.prepare(

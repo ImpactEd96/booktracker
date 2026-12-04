@@ -1,6 +1,7 @@
 // functions/auth/login.js
 
-import { verifyPassword, signJWT } from "../_lib/crypto.js";
+import { verifyPassword } from "../_lib/crypto.js";
+import { createSession } from "../_lib/session.js";
 import { json, err, setCookieHeader, validateEmail, checkFields, clientIp } from "../_lib/helpers.js";
 import { loginBlocked, recordFailedLogin, clearFailedLogins } from "../_lib/ratelimit.js";
 
@@ -53,10 +54,7 @@ export async function onRequestPost(context) {
 
   await clearFailedLogins(env.DB, emailLower);
 
-  const token = await signJWT(
-    { sub: user.id, email: user.email, name: user.name },
-    env.JWT_SECRET
-  );
+  const token = await createSession(env.DB, user.id, env.JWT_SECRET);
 
   return json({ ok: true }, 200, { "Set-Cookie": setCookieHeader(token) });
 }

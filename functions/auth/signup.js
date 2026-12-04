@@ -1,6 +1,7 @@
 // functions/auth/signup.js
 
-import { hashPassword, signJWT } from "../_lib/crypto.js";
+import { hashPassword } from "../_lib/crypto.js";
+import { createSession } from "../_lib/session.js";
 import { json, err, setCookieHeader, randomId, validateEmail, checkFields, clientIp } from "../_lib/helpers.js";
 import { signupBlocked, recordSignupAttempt } from "../_lib/ratelimit.js";
 
@@ -54,7 +55,7 @@ export async function onRequestPost(context) {
     "INSERT INTO users (id, email, name, password_hash, password_salt) VALUES (?, ?, ?, ?, ?)"
   ).bind(id, email.toLowerCase(), name.trim(), hash, salt).run();
 
-  const token = await signJWT({ sub: id, email: email.toLowerCase(), name: name.trim() }, env.JWT_SECRET);
+  const token = await createSession(env.DB, id, env.JWT_SECRET);
 
   return json({ ok: true }, 201, { "Set-Cookie": setCookieHeader(token) });
 }

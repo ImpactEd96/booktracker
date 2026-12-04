@@ -21,7 +21,9 @@ Live from the `main` branch on Cloudflare Pages: pushing to `main` updates the s
 - Tap one to edit or delete it.
 
 **Linked loans between accounts**
-- When you lend a book and enter the borrower's email, and they also have an account, it appears in their Borrowed list automatically.
+- When you lend a book and enter the borrower's email, and they also have an account, it appears in their Borrowed list under **Waiting for you**. They tap **Accept** or **Decline**. Once they've accepted a loan from you, later loans from you go straight into their list.
+- Declining removes it from their list only. Your loan stays as it is.
+- If you change the borrower's email on a loan, the old borrower's copy is removed and the new borrower gets one.
 - From then on:
   - **Mark returned** on either side updates both lists.
   - Changing the due date updates theirs.
@@ -36,7 +38,7 @@ Live from the `main` branch on Cloudflare Pages: pushing to `main` updates the s
 | Pages | `public/` | Plain HTML, CSS and JavaScript, with no build step. Edit these files directly. |
 | API | `functions/` | Cloudflare Pages Functions. Each file's path becomes its URL (see the API section). |
 | Database | Cloudflare D1 (`booktracker-db`) | SQLite. Bound to the app as `DB`. |
-| Sign-in | `functions/_lib/crypto.js` | Salted PBKDF2 password hashes. A signed session cookie lasts 7 days. |
+| Sign-in | `functions/_lib/crypto.js`, `session.js` | Salted PBKDF2 password hashes. Sessions are stored in the database and last 7 days. Signing out ends the session on the server. |
 | Book details and covers | [Open Library](https://openlibrary.org) | Called from the browser when you look up an ISBN. |
 | Barcode reader | [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) 3.1.6 via jsDelivr | About 1 MB, downloaded the first time someone taps Scan, then cached. Pinned to an exact version with an integrity hash. |
 
@@ -61,7 +63,9 @@ public/
 functions/
   _middleware.js    Checks the session cookie on every /api/* request
   _lib/
-    crypto.js       Password hashing and session tokens
+    crypto.js       Password hashing and signed tokens
+    session.js      Starting, checking and ending sessions
+    linking.js      Copying a loan into the borrower's account (pending until accepted)
     helpers.js      Response helpers, cookies, and the length limits for every field
     ratelimit.js    Limits on sign-in and sign-up attempts
     schema.js       Adds newer columns and tables to the database automatically
@@ -70,7 +74,7 @@ functions/
     users/me.js
     books/index.js, books/[id].js
     loans/out.js, loans/out/[id].js, loans/out/[id]/return.js
-    loans/in.js,  loans/in/[id].js,  loans/in/[id]/return.js
+    loans/in.js,  loans/in/[id].js,  loans/in/[id]/return.js, loans/in/[id]/accept.js
 
 schema.sql          Full database layout, for creating a database from scratch
 ```
@@ -84,7 +88,9 @@ schema.sql          Full database layout, for creating a database from scratch
 | `users` | Accounts: name, email (stored lowercase), password hash and salt |
 | `books` | Your library: title, author, ISBN, cover link, notes |
 | `loans_out` | Books you've lent: borrower, due date, returned date |
-| `loans_in` | Books you've borrowed. `loan_out_id` links a record to the lender's loan when it was created automatically |
+| `loans_in` | Books you've borrowed. `loan_out_id` links a record to the lender's loan when it was created automatically. `pending` is 1 until the borrower accepts it |
+| `trusted_lenders` | Lenders each person has accepted a linked loan from, so later loans from them skip the accept step |
+| `sessions` | Signed-in sessions. The cookie names one; signing out deletes it. Expired rows are cleared at each sign-in |
 | `auth_attempts` | Recent failed sign-ins and sign-up attempts, for rate limiting. Entries older than a day are deleted |
 
 Times such as `returned_at` are stored in UTC. Due dates are plain calendar days (`YYYY-MM-DD`). The app converts both to local time for display.
@@ -100,6 +106,7 @@ Times such as `returned_at` are stored in UTC. Due dates are plain calendar days
 What's in place:
 - **Passwords:** hashed with PBKDF2 at 100,000 rounds, the most Cloudflare Workers allows. They're never stored as typed.
 - **Session cookie:** set so page scripts can't read it, it's only sent over HTTPS, and other websites can't use it.
+- **Sessions:** checked against the database on every request, so signing out ends the session even if someone has copied the cookie.
 - **Ownership:** every API endpoint checks that the record belongs to the signed-in user.
 - **Text display:** everything users type is escaped before it's shown.
 - **Sign-in limits:**
@@ -112,9 +119,7 @@ What's in place:
 
 Known gaps:
 - **Open signup (on purpose):** the site is public, so anyone can create an account. That makes password reset the most important missing piece (see Features to add).
-- **Linked loans:** any account can add a book to someone's Borrowed list by entering their email as the borrower.
 - **No password change or reset.** A reset needs the app to send email.
-- **Sign-out isn't remote:** it clears the cookie on that device, but a stolen session stays valid for up to 7 days.
 - **No security headers**, such as a `public/_headers` file.
 
 ---
@@ -157,7 +162,7 @@ Everything under `/api/` needs a signed-in session. Requests and responses are J
 |--------|------|---|
 | GET | `/api/loans/out` | Your loans |
 | POST | `/api/loans/out` | Lend a book `{book_id, borrower_name, borrower_email?, due_at?}` |
-| PUT | `/api/loans/out/:id` | Edit borrower or due date. The due date also updates the borrower's linked copy |
+| PUT | `/api/loans/out/:id` | Edit borrower or due date. The due date also updates the borrower's linked copy; a new borrower email moves the copy to that account |
 | DELETE | `/api/loans/out/:id` | Delete, along with the borrower's linked copy |
 | POST | `/api/loans/out/:id/return` | Mark returned, on both sides of a linked loan |
 
@@ -168,8 +173,9 @@ Everything under `/api/` needs a signed-in session. Requests and responses are J
 | GET | `/api/loans/in` | Books you've borrowed |
 | POST | `/api/loans/in` | Log a borrowed book `{title, author, lender_name, isbn?, cover_url?, lender_email?, due_at?}` |
 | PUT | `/api/loans/in/:id` | Edit |
-| DELETE | `/api/loans/in/:id` | Delete (your copy only) |
-| POST | `/api/loans/in/:id/return` | Mark returned, on both sides of a linked loan |
+| DELETE | `/api/loans/in/:id` | Delete (your copy only). Also how a pending loan is declined |
+| POST | `/api/loans/in/:id/accept` | Accept a pending linked loan |
+| POST | `/api/loans/in/:id/return` | Mark returned, on both sides of a linked loan. Refused while pending |
 
 ---
 
